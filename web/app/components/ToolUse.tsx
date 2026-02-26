@@ -132,7 +132,55 @@ export function ToolUse({ name, id, input = {}, text }: ToolUseProps) {
           <TodoList todos={input.todos} />
         </div>
       )}
-      
+
+      {/* Special handling for Task tool - show subagent details */}
+      {name === 'Task' && input && (
+        <div className="mb-4">
+          <div className="text-sm font-semibold text-indigo-900 mb-3">Subagent Task</div>
+          <div className="bg-purple-50 border border-purple-200 rounded-lg p-4 space-y-2">
+            {input.description && (
+              <div className="text-sm font-medium text-purple-900">{input.description as string}</div>
+            )}
+            <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+              {input.subagent_type && (
+                <span className="text-xs px-2 py-0.5 bg-purple-100 text-purple-700 rounded-full font-medium">
+                  {input.subagent_type as string}
+                </span>
+              )}
+              {input.model && (
+                <span className="text-xs px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-medium">
+                  {input.model as string}
+                </span>
+              )}
+            </div>
+            {input.prompt && (
+              <details className="mt-2">
+                <summary className="text-xs text-purple-600 hover:text-purple-800 cursor-pointer">
+                  Show prompt
+                </summary>
+                <pre className="mt-2 bg-white border border-purple-200 p-3 rounded-lg text-xs max-h-48 overflow-auto font-mono whitespace-pre-wrap">
+                  {input.prompt as string}
+                </pre>
+              </details>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Special handling for MCP tools */}
+      {name.startsWith('mcp__') && (
+        <div className="mb-4">
+          <div className="flex items-center space-x-2 mb-2">
+            <span className="text-xs px-2 py-0.5 bg-cyan-100 text-cyan-700 rounded-full font-medium">
+              MCP: {name.split('__')[1] || 'unknown'}
+            </span>
+            <span className="text-xs text-gray-500">
+              Tool: {name.split('__').slice(2).join('__') || name}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Parameters */}
       {Object.keys(input).length > 0 && (
         <div className="mb-4">

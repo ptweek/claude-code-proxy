@@ -34,6 +34,9 @@ import {
 
 import RequestDetailContent from "../components/RequestDetailContent";
 import { ConversationThread } from "../components/ConversationThread";
+import { SdkBadge } from "../components/SdkBadge";
+import { SessionTree } from "../components/SessionTree";
+import { SessionTimeline } from "../components/SessionTimeline";
 import { getChatCompletionsEndpoint } from "../utils/models";
 
 export const meta: MetaFunction = () => {
@@ -104,6 +107,13 @@ interface Request {
     improvedPrompt: string;
     gradingTimestamp: string;
   };
+  sdkSource?: string;
+  subagentType?: string;
+  parentRequestId?: string;
+  agentSessionId?: string;
+  toolNames?: string;
+  totalCostUsd?: number;
+  durationMs?: number;
 }
 
 interface ConversationSummary {
@@ -138,16 +148,41 @@ interface Conversation {
   messageCount: number;
 }
 
+interface AgentSession {
+  agentSessionId: string;
+  sdkSource: string;
+  requestCount: number;
+  totalCostUsd: number;
+  startTime: string;
+  endTime: string;
+}
+
+interface SessionTreeData {
+  sessionId: string;
+  roots: SessionTreeNode[];
+}
+
+interface SessionTreeNode {
+  request: any;
+  children: SessionTreeNode[];
+}
+
 export default function Index() {
   const [requests, setRequests] = useState<Request[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedRequest, setSelectedRequest] = useState<Request | null>(null);
   const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
   const [filter, setFilter] = useState("all");
-  const [viewMode, setViewMode] = useState<"requests" | "conversations">("requests");
+  const [viewMode, setViewMode] = useState<"requests" | "conversations" | "sessions">("requests");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isConversationModalOpen, setIsConversationModalOpen] = useState(false);
+  const [isSessionModalOpen, setIsSessionModalOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState<string>("all");
+  const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [selectedSessionTree, setSelectedSessionTree] = useState<SessionTreeData | null>(null);
+  const [selectedSessionInfo, setSelectedSessionInfo] = useState<AgentSession | null>(null);
+  const [sessionsCurrentPage, setSessionsCurrentPage] = useState(1);
+  const [hasMoreSessions, setHasMoreSessions] = useState(true);
   const [isFetching, setIsFetching] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [requestsCurrentPage, setRequestsCurrentPage] = useState(1);
@@ -247,6 +282,56 @@ export default function Index() {
       setIsConversationModalOpen(true);
     } catch (error) {
       console.error('Failed to load conversation details:', error);
+    }
+  };
+
+  const loadSessions = async (loadMore = false) => {
+    setIsFetching(true);
+    const pageToFetch = loadMore ? sessionsCurrentPage + 1 : 1;
+    try {
+      const url = new URL('/api/sessions', window.location.origin);
+      url.searchParams.append("page", pageToFetch.toString());
+      url.searchParams.append("limit", itemsPerPage.toString());
+
+      const response = await fetch(url.toString());
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      const data = await response.json();
+      const sessionsList = data.sessions || [];
+      startTransition(() => {
+        if (loadMore) {
+          setSessions(prev => [...prev, ...sessionsList]);
+        } else {
+          setSessions(sessionsList);
+        }
+        setSessionsCurrentPage(pageToFetch);
+        setHasMoreSessions(sessionsList.length === itemsPerPage);
+      });
+    } catch (error) {
+      console.error('Failed to load sessions:', error);
+      startTransition(() => {
+        setSessions([]);
+      });
+    } finally {
+      setIsFetching(false);
+    }
+  };
+
+  const loadSessionTree = async (session: AgentSession) => {
+    try {
+      const response = await fetch(`/api/sessions/${encodeURIComponent(session.agentSessionId)}/tree`);
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      const tree = await response.json();
+      setSelectedSessionTree(tree);
+      setSelectedSessionInfo(session);
+      setIsSessionModalOpen(true);
+    } catch (error) {
+      console.error('Failed to load session tree:', error);
     }
   };
 
@@ -471,7 +556,7 @@ export default function Index() {
     setModelFilter(newFilter);
     if (viewMode === 'requests') {
       loadRequests(newFilter);
-    } else {
+    } else if (viewMode === 'conversations') {
       loadConversations(newFilter);
     }
   };
@@ -479,8 +564,10 @@ export default function Index() {
   useEffect(() => {
     if (viewMode === 'requests') {
       loadRequests(modelFilter);
-    } else {
+    } else if (viewMode === 'conversations') {
       loadConversations(modelFilter);
+    } else if (viewMode === 'sessions') {
+      loadSessions();
     }
   }, [viewMode, modelFilter]);
 
@@ -493,16 +580,31 @@ export default function Index() {
         } else if (isConversationModalOpen) {
           setIsConversationModalOpen(false);
           setSelectedConversation(null);
+        } else if (isSessionModalOpen) {
+          setIsSessionModalOpen(false);
+          setSelectedSessionTree(null);
+          setSelectedSessionInfo(null);
         }
       }
     };
 
     window.addEventListener('keydown', handleEscapeKey);
-    
+
     return () => {
       window.removeEventListener('keydown', handleEscapeKey);
     };
-  }, [isModalOpen, isConversationModalOpen]);
+  }, [isModalOpen, isConversationModalOpen, isSessionModalOpen]);
+
+  const flattenTreeRequests = (nodes: SessionTreeNode[]): any[] => {
+    const result: any[] = [];
+    for (const node of nodes) {
+      result.push(node.request);
+      if (node.children && node.children.length > 0) {
+        result.push(...flattenTreeRequests(node.children));
+      }
+    }
+    return result;
+  };
 
   const filteredRequests = filterRequests(filter);
 
@@ -557,6 +659,16 @@ export default function Index() {
             }`}
           >
             Conversations
+          </button>
+          <button
+            onClick={() => setViewMode("sessions")}
+            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors ${
+              viewMode === "sessions"
+                ? "bg-white text-gray-900 shadow-sm"
+                : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Agent Sessions
           </button>
         </div>
       </div>
@@ -620,10 +732,10 @@ export default function Index() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  {viewMode === "requests" ? "Total Requests" : "Total Conversations"}
+                  {viewMode === "requests" ? "Total Requests" : viewMode === "conversations" ? "Total Conversations" : "Agent Sessions"}
                 </p>
                 <p className="text-2xl font-semibold text-gray-900 mt-1">
-                  {viewMode === "requests" ? requests.length : conversations.length}
+                  {viewMode === "requests" ? requests.length : viewMode === "conversations" ? conversations.length : sessions.length}
                 </p>
               </div>
             </div>
@@ -631,7 +743,78 @@ export default function Index() {
         </div>
 
         {/* Main Content */}
-        {viewMode === "requests" ? (
+        {viewMode === "sessions" ? (
+          /* Agent Sessions View */
+          <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+            <div className="bg-gray-50 px-4 py-3 border-b border-gray-200">
+              <h2 className="text-sm font-semibold text-gray-900 uppercase tracking-wider">Agent Sessions</h2>
+            </div>
+            <div className="divide-y divide-gray-200">
+              {(isFetching && sessionsCurrentPage === 1) || isPending ? (
+                <div className="p-8 text-center">
+                  <Loader2 className="w-6 h-6 mx-auto animate-spin text-gray-400" />
+                  <p className="mt-2 text-xs text-gray-500">Loading sessions...</p>
+                </div>
+              ) : sessions.length === 0 ? (
+                <div className="p-8 text-center text-gray-500">
+                  <h3 className="text-sm font-medium text-gray-600 mb-1">No agent sessions found</h3>
+                  <p className="text-xs text-gray-500">Agent SDK sessions with <code className="font-mono bg-gray-100 px-1 py-0.5 rounded">x-agent-session-id</code> headers will appear here</p>
+                </div>
+              ) : (
+                <>
+                  {sessions.map(session => (
+                    <div
+                      key={session.agentSessionId}
+                      className="px-4 py-4 hover:bg-gray-50 transition-colors cursor-pointer border-b border-gray-100 last:border-b-0"
+                      onClick={() => loadSessionTree(session)}
+                    >
+                      <div className="flex items-start justify-between">
+                        <div className="flex-1 min-w-0 mr-4">
+                          <div className="flex items-center space-x-2 mb-2">
+                            <span className="text-sm font-semibold text-gray-900 font-mono">
+                              #{session.agentSessionId.slice(-8)}
+                            </span>
+                            <SdkBadge source={session.sdkSource} />
+                            <span className="text-xs px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-medium">
+                              {session.requestCount} requests
+                            </span>
+                            <span className="text-xs px-2 py-0.5 bg-gray-100 text-gray-700 rounded-full">
+                              {formatDuration(new Date(session.endTime).getTime() - new Date(session.startTime).getTime())}
+                            </span>
+                          </div>
+                          {session.totalCostUsd > 0 && (
+                            <div className="text-xs text-gray-600">
+                              Estimated cost: <span className="font-medium text-gray-900">${session.totalCostUsd.toFixed(4)}</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex-shrink-0 text-right">
+                          <div className="text-xs text-gray-500">
+                            {new Date(session.startTime).toLocaleDateString()}
+                          </div>
+                          <div className="text-xs text-gray-400">
+                            {new Date(session.startTime).toLocaleTimeString()}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  {hasMoreSessions && (
+                    <div className="p-3 text-center border-t border-gray-100">
+                      <button
+                        onClick={() => loadSessions(true)}
+                        disabled={isFetching}
+                        className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-gray-100 rounded hover:bg-gray-200 disabled:opacity-50 transition-colors"
+                      >
+                        {isFetching ? "Loading..." : "Load More"}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        ) : viewMode === "requests" ? (
           /* Request History */
           <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
             <div className="bg-gray-50 px-4 py-3 border-b border-gray-200">
@@ -687,6 +870,14 @@ export default function Index() {
                                   : 'bg-red-100 text-red-700'
                               }`}>
                                 {request.response.statusCode}
+                              </span>
+                            )}
+                            {request.sdkSource && request.sdkSource !== 'claude-code' && (
+                              <SdkBadge source={request.sdkSource} />
+                            )}
+                            {request.subagentType && (
+                              <span className="text-xs px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded font-medium">
+                                {request.subagentType}
                               </span>
                             )}
                             {request.conversationId && (
@@ -854,6 +1045,86 @@ export default function Index() {
             </div>
             <div className="p-6 overflow-y-auto max-h-[calc(90vh-100px)]">
               <RequestDetailContent request={selectedRequest} onGrade={() => gradeRequest(selectedRequest.id)} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Session Detail Modal */}
+      {isSessionModalOpen && selectedSessionTree && selectedSessionInfo && (
+        <div className="fixed inset-0 bg-gray-900/70 backdrop-blur-sm z-50 flex items-center justify-center p-6">
+          <div className="bg-white rounded-xl max-w-6xl w-full max-h-[90vh] overflow-hidden shadow-2xl">
+            <div className="bg-gray-50 px-6 py-4 border-b border-gray-200">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-3">
+                  <Users className="w-5 h-5 text-blue-600" />
+                  <h3 className="text-lg font-semibold text-gray-900">
+                    Session {selectedSessionInfo.agentSessionId.slice(-8)}
+                  </h3>
+                  <SdkBadge source={selectedSessionInfo.sdkSource} />
+                  <span className="text-xs bg-blue-50 border border-blue-200 text-blue-700 px-2 py-1 rounded-full">
+                    {selectedSessionInfo.requestCount} requests
+                  </span>
+                </div>
+                <button
+                  onClick={() => {
+                    setIsSessionModalOpen(false);
+                    setSelectedSessionTree(null);
+                    setSelectedSessionInfo(null);
+                  }}
+                  className="text-gray-400 hover:text-gray-600 transition-colors p-2 hover:bg-gray-100 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="p-6 overflow-y-auto max-h-[calc(90vh-100px)]">
+              <div className="space-y-6">
+                {/* Session Overview */}
+                <div className="bg-gradient-to-r from-blue-50 to-purple-50 border border-blue-200 rounded-xl p-6">
+                  <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+                    <div className="text-center">
+                      <div className="text-2xl font-bold text-blue-600">{selectedSessionInfo.requestCount}</div>
+                      <div className="text-sm text-gray-600">Requests</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-sm font-medium text-gray-700">{new Date(selectedSessionInfo.startTime).toLocaleString()}</div>
+                      <div className="text-sm text-gray-600">Started</div>
+                    </div>
+                    <div className="text-center">
+                      <div className="text-sm font-medium text-gray-700">{new Date(selectedSessionInfo.endTime).toLocaleString()}</div>
+                      <div className="text-sm text-gray-600">Ended</div>
+                    </div>
+                    {selectedSessionInfo.totalCostUsd > 0 && (
+                      <div className="text-center">
+                        <div className="text-2xl font-bold text-green-600">${selectedSessionInfo.totalCostUsd.toFixed(4)}</div>
+                        <div className="text-sm text-gray-600">Total Cost</div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Timeline */}
+                {selectedSessionTree.roots && selectedSessionTree.roots.length > 0 && (
+                  <SessionTimeline
+                    requests={flattenTreeRequests(selectedSessionTree.roots)}
+                    sessionStart={selectedSessionInfo.startTime}
+                    sessionEnd={selectedSessionInfo.endTime}
+                  />
+                )}
+
+                {/* Request Tree */}
+                <div>
+                  <h4 className="text-sm font-semibold text-gray-900 uppercase tracking-wider mb-3">Request Tree</h4>
+                  <SessionTree
+                    tree={selectedSessionTree.roots || []}
+                    onSelectRequest={(req) => {
+                      setSelectedRequest(req as any);
+                      setIsModalOpen(true);
+                    }}
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </div>

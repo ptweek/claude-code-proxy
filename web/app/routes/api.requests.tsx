@@ -7,6 +7,9 @@ export const loader: LoaderFunction = async ({ request }) => {
     const modelFilter = url.searchParams.get("model");
     const page = url.searchParams.get("page");
     const limit = url.searchParams.get("limit");
+    const sdkSource = url.searchParams.get("sdk_source");
+    const subagentType = url.searchParams.get("subagent_type");
+    const agentSessionId = url.searchParams.get("agent_session_id");
 
     // Forward the request to the Go backend
     const backendUrl = new URL('http://localhost:3001/api/requests');
@@ -18,6 +21,15 @@ export const loader: LoaderFunction = async ({ request }) => {
     }
     if (limit) {
       backendUrl.searchParams.append('limit', limit);
+    }
+    if (sdkSource) {
+      backendUrl.searchParams.append('sdk_source', sdkSource);
+    }
+    if (subagentType) {
+      backendUrl.searchParams.append('subagent_type', subagentType);
+    }
+    if (agentSessionId) {
+      backendUrl.searchParams.append('agent_session_id', agentSessionId);
     }
 
     const response = await fetch(backendUrl.toString());

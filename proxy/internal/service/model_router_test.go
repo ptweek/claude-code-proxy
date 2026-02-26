@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"log"
+	"net/http"
 	"os"
 	"testing"
 
@@ -128,6 +130,127 @@ func TestModelRouter_ExtractStaticPrompt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mockProvider implements provider.Provider for testing
+type mockProvider struct {
+	providerName string
+}
+
+func (m *mockProvider) Name() string { return m.providerName }
+func (m *mockProvider) ForwardRequest(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return nil, nil
+}
+
+func TestModelRouter_DetermineRouteWithHint(t *testing.T) {
+	mockAnthropic := &mockProvider{providerName: "anthropic"}
+	mockOpenAI := &mockProvider{providerName: "openai"}
+
+	providers := map[string]provider.Provider{
+		"anthropic": mockAnthropic,
+		"openai":    mockOpenAI,
+	}
+
+	logger := log.New(os.Stdout, "test: ", log.LstdFlags)
+
+	t.Run("matching subagent_type routes to mapped model", func(t *testing.T) {
+		cfg := &config.Config{
+			Subagents: config.SubagentsConfig{
+				Enable: true,
+				Mappings: map[string]string{
+					"code-reviewer": "gpt-4o",
+				},
+			},
+		}
+		router := NewModelRouter(cfg, providers, logger)
+
+		req := &model.AnthropicRequest{
+			Model: "claude-3-sonnet-20240229",
+		}
+
+		decision, err := router.DetermineRouteWithHint(req, "code-reviewer")
+		if err != nil {
+			t.Fatalf("DetermineRouteWithHint() error = %v", err)
+		}
+		if decision.TargetModel != "gpt-4o" {
+			t.Errorf("TargetModel = %q, want %q", decision.TargetModel, "gpt-4o")
+		}
+		if decision.OriginalModel != "claude-3-sonnet-20240229" {
+			t.Errorf("OriginalModel = %q, want %q", decision.OriginalModel, "claude-3-sonnet-20240229")
+		}
+	})
+
+	t.Run("unknown subagent_type uses original model", func(t *testing.T) {
+		cfg := &config.Config{
+			Subagents: config.SubagentsConfig{
+				Enable: true,
+				Mappings: map[string]string{
+					"code-reviewer": "gpt-4o",
+				},
+			},
+		}
+		router := NewModelRouter(cfg, providers, logger)
+
+		req := &model.AnthropicRequest{
+			Model: "claude-3-sonnet-20240229",
+		}
+
+		decision, err := router.DetermineRouteWithHint(req, "unknown-type")
+		if err != nil {
+			t.Fatalf("DetermineRouteWithHint() error = %v", err)
+		}
+		if decision.TargetModel != "claude-3-sonnet-20240229" {
+			t.Errorf("TargetModel = %q, want %q", decision.TargetModel, "claude-3-sonnet-20240229")
+		}
+	})
+
+	t.Run("disabled subagents ignores hint", func(t *testing.T) {
+		cfg := &config.Config{
+			Subagents: config.SubagentsConfig{
+				Enable: false,
+				Mappings: map[string]string{
+					"code-reviewer": "gpt-4o",
+				},
+			},
+		}
+		router := NewModelRouter(cfg, providers, logger)
+
+		req := &model.AnthropicRequest{
+			Model: "claude-3-sonnet-20240229",
+		}
+
+		decision, err := router.DetermineRouteWithHint(req, "code-reviewer")
+		if err != nil {
+			t.Fatalf("DetermineRouteWithHint() error = %v", err)
+		}
+		if decision.TargetModel != "claude-3-sonnet-20240229" {
+			t.Errorf("TargetModel = %q, want %q (subagents disabled)", decision.TargetModel, "claude-3-sonnet-20240229")
+		}
+	})
+
+	t.Run("empty hint uses original model", func(t *testing.T) {
+		cfg := &config.Config{
+			Subagents: config.SubagentsConfig{
+				Enable: true,
+				Mappings: map[string]string{
+					"code-reviewer": "gpt-4o",
+				},
+			},
+		}
+		router := NewModelRouter(cfg, providers, logger)
+
+		req := &model.AnthropicRequest{
+			Model: "claude-3-sonnet-20240229",
+		}
+
+		decision, err := router.DetermineRouteWithHint(req, "")
+		if err != nil {
+			t.Fatalf("DetermineRouteWithHint() error = %v", err)
+		}
+		if decision.TargetModel != "claude-3-sonnet-20240229" {
+			t.Errorf("TargetModel = %q, want %q", decision.TargetModel, "claude-3-sonnet-20240229")
+		}
+	})
 }
 
 func contains(s, substr string) bool {

@@ -27,6 +27,8 @@ type Handler struct {
 	storageService      service.StorageService
 	conversationService service.ConversationService
 	modelRouter         *service.ModelRouter
+	sdkDetector         *service.SDKDetector
+	sessionTracker      *service.SessionTracker
 	logger              *log.Logger
 }
 
@@ -38,6 +40,8 @@ func New(anthropicService service.AnthropicService, storageService service.Stora
 		storageService:      storageService,
 		conversationService: conversationService,
 		modelRouter:         modelRouter,
+		sdkDetector:         service.NewSDKDetector(logger),
+		sessionTracker:      service.NewSessionTracker(),
 		logger:              logger,
 	}
 }
@@ -67,27 +71,39 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	requestID := generateRequestID()
 	startTime := time.Now()
 
-	// Use model router to determine provider and route the request
-	decision, err := h.modelRouter.DetermineRoute(&req)
+	// Detect SDK source and extract metadata
+	sdkResult := h.sdkDetector.DetectSDK(r.Header, &req)
+
+	// Use model router with subagent_type hint for Agent SDK support
+	decision, err := h.modelRouter.DetermineRouteWithHint(&req, sdkResult.SubagentType)
 	if err != nil {
 		log.Printf("❌ Error routing request: %v", err)
 		writeErrorResponse(w, "Failed to route request", http.StatusInternalServerError)
 		return
 	}
 
-	// Create request log with routing information
+	// Check session tracker for parent-child linking
+	parentRequestID := h.sessionTracker.RegisterRequest(
+		sdkResult.AgentSessionID, requestID, sdkResult.SubagentType)
+
+	// Create request log with routing and SDK information
 	requestLog := &model.RequestLog{
-		RequestID:     requestID,
-		Timestamp:     time.Now().Format(time.RFC3339),
-		Method:        r.Method,
-		Endpoint:      r.URL.Path,
-		Headers:       SanitizeHeaders(r.Header),
-		Body:          req,
-		Model:         decision.OriginalModel,
-		OriginalModel: decision.OriginalModel,
-		RoutedModel:   decision.TargetModel,
-		UserAgent:     r.Header.Get("User-Agent"),
-		ContentType:   r.Header.Get("Content-Type"),
+		RequestID:       requestID,
+		Timestamp:       time.Now().Format(time.RFC3339),
+		Method:          r.Method,
+		Endpoint:        r.URL.Path,
+		Headers:         SanitizeHeaders(r.Header),
+		Body:            req,
+		Model:           decision.OriginalModel,
+		OriginalModel:   decision.OriginalModel,
+		RoutedModel:     decision.TargetModel,
+		UserAgent:       r.Header.Get("User-Agent"),
+		ContentType:     r.Header.Get("Content-Type"),
+		SdkSource:       sdkResult.SdkSource,
+		SubagentType:    sdkResult.SubagentType,
+		ParentRequestID: parentRequestID,
+		AgentSessionID:  sdkResult.AgentSessionID,
+		ToolNames:       strings.Join(sdkResult.ToolNames, ","),
 	}
 
 	if _, err := h.storageService.SaveRequest(requestLog); err != nil {
@@ -173,14 +189,17 @@ func (h *Handler) GetRequests(w http.ResponseWriter, r *http.Request) {
 		limit = 10 // Default limit
 	}
 
-	// Get model filter from query parameters
+	// Get filter parameters
 	modelFilter := r.URL.Query().Get("model")
 	if modelFilter == "" {
 		modelFilter = "all"
 	}
+	sdkSourceFilter := r.URL.Query().Get("sdk_source")
+	subagentTypeFilter := r.URL.Query().Get("subagent_type")
+	agentSessionFilter := r.URL.Query().Get("agent_session_id")
 
-	// Get all requests with model filter applied at storage level
-	allRequests, err := h.storageService.GetAllRequests(modelFilter)
+	// Get all requests with filters applied at storage level
+	allRequests, err := h.storageService.GetAllRequestsFiltered(modelFilter, sdkSourceFilter, subagentTypeFilter, agentSessionFilter)
 	if err != nil {
 		log.Printf("Error getting requests: %v", err)
 		http.Error(w, "Failed to get requests", http.StatusInternalServerError)
@@ -413,6 +432,11 @@ func (h *Handler) handleStreamingResponse(w http.ResponseWriter, resp *http.Resp
 	responseLog.Body = json.RawMessage(responseBodyBytes)
 
 	requestLog.Response = responseLog
+	requestLog.DurationMs = time.Since(startTime).Milliseconds()
+
+	// Scan response for Task tool_use blocks to register parent-child relationships
+	h.scanResponseForTaskTool(requestLog)
+
 	if err := h.storageService.UpdateRequestWithResponse(requestLog); err != nil {
 		log.Printf("❌ Error updating request with streaming response: %v", err)
 	}
@@ -458,6 +482,11 @@ func (h *Handler) handleNonStreamingResponse(w http.ResponseWriter, resp *http.R
 	}
 
 	requestLog.Response = responseLog
+	requestLog.DurationMs = time.Since(startTime).Milliseconds()
+
+	// Scan response for Task tool_use blocks to register parent-child relationships
+	h.scanResponseForTaskTool(requestLog)
+
 	if err := h.storageService.UpdateRequestWithResponse(requestLog); err != nil {
 		log.Printf("❌ Error updating request with response: %v", err)
 	}
@@ -507,6 +536,110 @@ func writeErrorResponse(w http.ResponseWriter, message string, statusCode int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	json.NewEncoder(w).Encode(&model.ErrorResponse{Error: message})
+}
+
+// scanResponseForTaskTool checks if the response contains Task tool_use blocks
+// and registers the current request as a pending parent for session tracking
+func (h *Handler) scanResponseForTaskTool(requestLog *model.RequestLog) {
+	if requestLog.AgentSessionID == "" || requestLog.Response == nil {
+		return
+	}
+
+	// Parse the response body to look for tool_use content blocks
+	if requestLog.Response.Body == nil {
+		return
+	}
+
+	var respBody map[string]interface{}
+	if err := json.Unmarshal(requestLog.Response.Body, &respBody); err != nil {
+		return
+	}
+
+	content, ok := respBody["content"].([]interface{})
+	if !ok {
+		return
+	}
+
+	for _, block := range content {
+		blockMap, ok := block.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		blockType, _ := blockMap["type"].(string)
+		name, _ := blockMap["name"].(string)
+
+		if blockType == "tool_use" && name == "Task" {
+			// Extract subagent_type from the Task tool input
+			input, ok := blockMap["input"].(map[string]interface{})
+			if !ok {
+				continue
+			}
+
+			for _, field := range []string{"subagent_type", "subagentType", "task_type"} {
+				if subagentType, ok := input[field].(string); ok && subagentType != "" {
+					h.sessionTracker.RegisterPendingParent(
+						requestLog.AgentSessionID,
+						requestLog.RequestID,
+						subagentType,
+					)
+					break
+				}
+			}
+		}
+	}
+}
+
+// GetSessions returns paginated agent sessions
+func (h *Handler) GetSessions(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 10
+	}
+
+	sessions, total, err := h.storageService.GetSessions(page, limit)
+	if err != nil {
+		log.Printf("❌ Error getting sessions: %v", err)
+		writeErrorResponse(w, "Failed to get sessions", http.StatusInternalServerError)
+		return
+	}
+
+	if sessions == nil {
+		sessions = []service.AgentSession{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		Sessions []service.AgentSession `json:"sessions"`
+		Total    int                    `json:"total"`
+	}{
+		Sessions: sessions,
+		Total:    total,
+	})
+}
+
+// GetSessionTree returns the tree of requests for an agent session
+func (h *Handler) GetSessionTree(w http.ResponseWriter, r *http.Request) {
+	vars := mux.Vars(r)
+	sessionID, ok := vars["id"]
+	if !ok || sessionID == "" {
+		writeErrorResponse(w, "Session ID is required", http.StatusBadRequest)
+		return
+	}
+
+	tree, err := h.storageService.GetSessionTree(sessionID)
+	if err != nil {
+		log.Printf("❌ Error getting session tree: %v", err)
+		writeErrorResponse(w, "Failed to get session tree", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSONResponse(w, tree)
 }
 
 // extractTextFromMessage tries multiple strategies to extract text from a message

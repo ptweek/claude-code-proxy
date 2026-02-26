@@ -212,6 +212,35 @@ func (r *ModelRouter) DetermineRoute(req *model.AnthropicRequest) (*RoutingDecis
 	return decision, nil
 }
 
+// DetermineRouteWithHint extends DetermineRoute to also match by subagent_type
+// from Agent SDK Task tool input. Hash-based matching (Claude Code agents) takes
+// precedence; subagent_type matching is a fallback.
+func (r *ModelRouter) DetermineRouteWithHint(req *model.AnthropicRequest, subagentType string) (*RoutingDecision, error) {
+	// Try existing hash-based routing first
+	decision, err := r.DetermineRoute(req)
+	if err != nil {
+		return nil, err
+	}
+
+	// If hash-based routing didn't change the model and we have a subagent_type hint,
+	// try matching against the subagent mappings
+	if decision.TargetModel == decision.OriginalModel && subagentType != "" && r.config.Subagents.Enable {
+		if targetModel, exists := r.subagentMappings[subagentType]; exists {
+			r.logger.Printf("🔀 Agent SDK subagent_type '%s' → %s", subagentType, targetModel)
+
+			providerName := r.getProviderNameForModel(targetModel)
+			decision.TargetModel = targetModel
+			decision.Provider = r.providers[providerName]
+			if decision.Provider == nil {
+				return nil, fmt.Errorf("provider %s not found for model %s (subagent_type: %s)",
+					providerName, targetModel, subagentType)
+			}
+		}
+	}
+
+	return decision, nil
+}
+
 func (r *ModelRouter) hashString(s string) string {
 	h := sha256.New()
 	h.Write([]byte(s))

@@ -132,6 +132,49 @@ Then launch Claude Code using the `claude` command.
 
 This will route Claude Code's requests through the proxy for monitoring.
 
+### Using with Claude Agent SDK
+
+The proxy automatically detects and enriches requests from the Claude Agent SDK (Python and TypeScript). All agent requests, subagent spawns, tool calls, and MCP interactions will appear in the dashboard.
+
+#### Python
+```python
+import os
+os.environ["ANTHROPIC_BASE_URL"] = "http://localhost:3001"
+
+from claude_agent_sdk import query, ClaudeAgentOptions
+
+async for message in query(
+    prompt="Review this code",
+    options=ClaudeAgentOptions(allowed_tools=["Bash", "Read"]),
+):
+    print(message)
+```
+
+#### TypeScript
+```typescript
+// Set before importing
+process.env.ANTHROPIC_BASE_URL = "http://localhost:3001";
+
+import { query } from '@anthropic-ai/claude-agent-sdk';
+
+for await (const message of query({ prompt: 'Review this code' })) {
+    console.log(message);
+}
+```
+
+#### Agent Sessions View
+
+The web dashboard includes an "Agent Sessions" tab that shows:
+- Tree visualization of agent-to-subagent request chains
+- MCP tool calls with parsed server/tool names
+- Task tool invocations with expandable subagent details
+- Cost aggregation per session
+- Timeline view of subagent execution
+
+For best session tracking, configure your SDK client to send these headers:
+- `x-agent-session-id`: Groups requests into a single session view
+- `x-sdk-source`: Explicitly identifies the SDK (`agent-sdk-python` or `agent-sdk-typescript`)
+
 ### Access Points
 - **Web Dashboard**: http://localhost:5173
 - **API Proxy**: http://localhost:3001

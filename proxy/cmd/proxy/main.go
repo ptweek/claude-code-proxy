@@ -69,6 +69,8 @@ func main() {
 	r.HandleFunc("/api/conversations", h.GetConversations).Methods("GET")
 	r.HandleFunc("/api/conversations/{id}", h.GetConversationByID).Methods("GET")
 	r.HandleFunc("/api/conversations/project", h.GetConversationsByProject).Methods("GET")
+	r.HandleFunc("/api/sessions", h.GetSessions).Methods("GET")
+	r.HandleFunc("/api/sessions/{id}/tree", h.GetSessionTree).Methods("GET")
 
 	r.NotFoundHandler = http.HandlerFunc(h.NotFound)
 
