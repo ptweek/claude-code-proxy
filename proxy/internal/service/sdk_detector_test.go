@@ -173,3 +173,93 @@ func TestSDKDetector_DefaultsToClaudeCode(t *testing.T) {
 		t.Errorf("Default AgentSessionID should be empty, got %q", result.AgentSessionID)
 	}
 }
+
+func TestSDKDetector_HeuristicCustomSystemPrompt(t *testing.T) {
+	logger := log.New(os.Stdout, "test: ", log.LstdFlags)
+	detector := NewSDKDetector(logger)
+
+	// Custom system prompt + custom tools = SDK detected
+	req := &model.AnthropicRequest{
+		System: []model.AnthropicSystemMessage{
+			{Type: "text", Text: "You are a research assistant specialized in oncology."},
+		},
+		Tools: []model.Tool{
+			{Name: "search_pubmed", Description: "Search PubMed"},
+			{Name: "Task", Description: "Launch a subagent"},
+		},
+	}
+
+	result := detector.DetectSDK(http.Header{}, req)
+	if result.SdkSource == "claude-code" {
+		t.Errorf("Expected SDK detection for custom system prompt + custom tools, got %q", result.SdkSource)
+	}
+}
+
+func TestSDKDetector_HeuristicClaudeCodeSystemPrompt(t *testing.T) {
+	logger := log.New(os.Stdout, "test: ", log.LstdFlags)
+	detector := NewSDKDetector(logger)
+
+	// Claude Code system prompt + built-in tools = should remain claude-code
+	req := &model.AnthropicRequest{
+		System: []model.AnthropicSystemMessage{
+			{Type: "text", Text: "You are Claude Code, Anthropic's official CLI for Claude."},
+		},
+		Tools: []model.Tool{
+			{Name: "Read", Description: "Read a file"},
+			{Name: "Write", Description: "Write a file"},
+			{Name: "Bash", Description: "Run a command"},
+			{Name: "Task", Description: "Launch a subagent"},
+		},
+	}
+
+	result := detector.DetectSDK(http.Header{}, req)
+	if result.SdkSource != "claude-code" {
+		t.Errorf("Expected claude-code for standard Claude Code prompt, got %q", result.SdkSource)
+	}
+}
+
+func TestSDKDetector_HeuristicCustomToolsOnly(t *testing.T) {
+	logger := log.New(os.Stdout, "test: ", log.LstdFlags)
+	detector := NewSDKDetector(logger)
+
+	// Custom tools with non-Claude-Code system prompt
+	req := &model.AnthropicRequest{
+		System: []model.AnthropicSystemMessage{
+			{Type: "text", Text: "Analyze data and provide insights."},
+		},
+		Tools: []model.Tool{
+			{Name: "query_database", Description: "Query the database"},
+			{Name: "generate_chart", Description: "Generate a chart"},
+		},
+	}
+
+	result := detector.DetectSDK(http.Header{}, req)
+	if result.SdkSource == "claude-code" {
+		t.Errorf("Expected SDK detection for custom tools + custom prompt, got %q", result.SdkSource)
+	}
+}
+
+func TestSDKDetector_Fingerprint(t *testing.T) {
+	logger := log.New(os.Stdout, "test: ", log.LstdFlags)
+	detector := NewSDKDetector(logger)
+
+	req := &model.AnthropicRequest{
+		System: []model.AnthropicSystemMessage{
+			{Type: "text", Text: "You are a research assistant."},
+		},
+		Tools: []model.Tool{
+			{Name: "search", Description: "Search"},
+			{Name: "Task", Description: "Launch a subagent"},
+		},
+	}
+
+	result1 := detector.DetectSDK(http.Header{}, req)
+	result2 := detector.DetectSDK(http.Header{}, req)
+
+	if result1.Fingerprint == "" {
+		t.Error("Fingerprint should not be empty")
+	}
+	if result1.Fingerprint != result2.Fingerprint {
+		t.Errorf("Same request should produce same fingerprint: %q vs %q", result1.Fingerprint, result2.Fingerprint)
+	}
+}

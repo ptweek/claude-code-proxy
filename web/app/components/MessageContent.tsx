@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, Wrench, Code, FileText, Database, AlertCircle } from 'lucide-react';
+import { ChevronDown, ChevronRight, Wrench, Code, FileText, Database, AlertCircle, Brain } from 'lucide-react';
 import { ToolResult } from './ToolResult';
 import { ToolUse } from './ToolUse';
 import { ImageContent } from './ImageContent';
@@ -8,6 +8,8 @@ import { formatLargeText } from '../utils/formatters';
 interface ContentItem {
   type: string;
   text?: string;
+  thinking?: string;
+  signature?: string;
   content?: any;
   name?: string;
   id?: string;
@@ -88,6 +90,9 @@ export function MessageContent({ content }: MessageContentProps) {
             isError={content.is_error || false}
           />
         );
+
+      case 'thinking':
+        return <ThinkingContent thinking={content.thinking || ''} />;
 
       case 'image':
         return <ImageContent content={content} />;
@@ -310,6 +315,60 @@ function ToolDefinition({ functionText, index }: { functionText: string; index: 
       </div>
     );
   }
+}
+
+// Component to render thinking/reasoning content
+function ThinkingContent({ thinking }: { thinking: string }) {
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  // Truncate preview to first ~150 chars at a word boundary
+  const previewLength = 150;
+  const preview = thinking.length > previewLength
+    ? thinking.slice(0, thinking.lastIndexOf(' ', previewLength)) + '...'
+    : thinking;
+
+  return (
+    <div className="bg-gradient-to-r from-purple-50 to-indigo-50 border border-purple-200 rounded-xl p-4 shadow-sm">
+      <button
+        onClick={() => setIsExpanded(!isExpanded)}
+        className="flex items-center justify-between w-full text-left"
+      >
+        <div className="flex items-center space-x-3">
+          <div className="w-8 h-8 bg-gradient-to-br from-purple-500 to-indigo-600 rounded-lg flex items-center justify-center shadow-sm">
+            <Brain className="w-4 h-4 text-white" />
+          </div>
+          <div>
+            <span className="text-purple-900 font-semibold text-sm">Extended Thinking</span>
+            <div className="text-xs text-purple-600 mt-0.5">
+              {thinking.length.toLocaleString()} characters
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center space-x-2 text-xs text-purple-700 bg-white hover:bg-purple-50 px-3 py-2 rounded-lg border border-purple-200 transition-all duration-200">
+          {isExpanded ? (
+            <ChevronDown className="w-3 h-3" />
+          ) : (
+            <ChevronRight className="w-3 h-3" />
+          )}
+          <span>{isExpanded ? 'Collapse' : 'Expand'}</span>
+        </div>
+      </button>
+
+      {!isExpanded && (
+        <p className="mt-3 text-sm text-purple-800/70 italic leading-relaxed line-clamp-2">
+          {preview}
+        </p>
+      )}
+
+      {isExpanded && (
+        <div className="mt-3 bg-white rounded-lg border border-purple-200 p-4 max-h-[32rem] overflow-y-auto">
+          <div className="text-sm text-gray-700 whitespace-pre-wrap leading-relaxed">
+            {thinking}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // Component to handle system reminder content

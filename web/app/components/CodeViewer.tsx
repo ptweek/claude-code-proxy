@@ -83,38 +83,76 @@ export function CodeViewer({ code, fileName, language }: CodeViewerProps) {
   const detectedLanguage = language || getLanguageFromFileName(fileName);
 
   // Basic syntax highlighting for common tokens
-  const highlightCode = (code: string): string => {
+  // Uses a single-pass approach: collect all matches first, resolve overlaps, then apply.
+  // This prevents later patterns from corrupting HTML tags inserted by earlier ones.
+  const highlightCode = (line: string): string => {
     // Escape HTML
-    let highlighted = code
+    const escaped = line
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
 
-    // Common patterns for many languages
+    // Patterns ordered by priority (first match wins for overlapping regions)
     const patterns = [
       // Strings
-      { regex: /(["'`])(?:(?=(\\?))\2.)*?\1/g, class: 'text-green-400' },
+      { regex: /(["'`])(?:(?=(\\?))\2.)*?\1/g, className: 'text-green-400' },
       // Comments
-      { regex: /(\/\/.*$)/gm, class: 'text-gray-500 italic' },
-      { regex: /(\/\*[\s\S]*?\*\/)/g, class: 'text-gray-500 italic' },
-      { regex: /(#.*$)/gm, class: 'text-gray-500 italic' },
+      { regex: /(\/\/.*$)/gm, className: 'text-gray-500 italic' },
+      { regex: /(\/\*[\s\S]*?\*\/)/g, className: 'text-gray-500 italic' },
+      { regex: /(#.*$)/gm, className: 'text-gray-500 italic' },
       // Numbers
-      { regex: /\b(\d+\.?\d*)\b/g, class: 'text-purple-400' },
+      { regex: /\b(\d+\.?\d*)\b/g, className: 'text-purple-400' },
       // Keywords (common across many languages)
-      { regex: /\b(function|const|let|var|if|else|for|while|return|class|import|export|from|async|await|def|elif|except|finally|lambda|with|as|raise|del|global|nonlocal|assert|break|continue|try|catch|throw|new|this|super|extends|implements|interface|abstract|static|public|private|protected|void|int|string|boolean|float|double|char|long|short|byte|enum|struct|typedef|union|namespace|using|package|goto|switch|case|default)\b/g, class: 'text-blue-400' },
+      { regex: /\b(function|const|let|var|if|else|for|while|return|class|import|export|from|async|await|def|elif|except|finally|lambda|with|as|raise|del|global|nonlocal|assert|break|continue|try|catch|throw|new|this|super|extends|implements|interface|abstract|static|public|private|protected|void|int|string|boolean|float|double|char|long|short|byte|enum|struct|typedef|union|namespace|using|package|goto|switch|case|default)\b/g, className: 'text-blue-400' },
       // Boolean and null values
-      { regex: /\b(true|false|null|undefined|nil|None|True|False)\b/g, class: 'text-orange-400' },
+      { regex: /\b(true|false|null|undefined|nil|None|True|False)\b/g, className: 'text-orange-400' },
       // Function calls (basic)
-      { regex: /(\w+)(?=\s*\()/g, class: 'text-yellow-400' },
+      { regex: /(\w+)(?=\s*\()/g, className: 'text-yellow-400' },
       // Types/Classes (PascalCase)
-      { regex: /\b([A-Z][a-zA-Z0-9]*)\b/g, class: 'text-cyan-400' },
+      { regex: /\b([A-Z][a-zA-Z0-9]*)\b/g, className: 'text-cyan-400' },
     ];
 
-    patterns.forEach(({ regex, class: className }) => {
-      highlighted = highlighted.replace(regex, `<span class="${className}">$&</span>`);
+    // Collect all matches with positions and priority
+    const allMatches: Array<{ start: number; end: number; className: string; text: string; priority: number }> = [];
+
+    patterns.forEach((pattern, priority) => {
+      const regex = new RegExp(pattern.regex.source, pattern.regex.flags);
+      let match;
+      while ((match = regex.exec(escaped)) !== null) {
+        allMatches.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          className: pattern.className,
+          text: match[0],
+          priority,
+        });
+      }
     });
 
-    return highlighted;
+    // Sort by start position, then by priority (lower = higher priority)
+    allMatches.sort((a, b) => a.start - b.start || a.priority - b.priority);
+
+    // Filter overlapping matches — first (highest priority) match wins
+    const filtered: typeof allMatches = [];
+    let lastEnd = 0;
+    for (const m of allMatches) {
+      if (m.start >= lastEnd) {
+        filtered.push(m);
+        lastEnd = m.end;
+      }
+    }
+
+    // Apply spans from end to start so indices stay valid
+    let result = escaped;
+    for (let i = filtered.length - 1; i >= 0; i--) {
+      const m = filtered[i];
+      result =
+        result.slice(0, m.start) +
+        `<span class="${m.className}">${m.text}</span>` +
+        result.slice(m.end);
+    }
+
+    return result;
   };
 
   const handleCopy = async () => {

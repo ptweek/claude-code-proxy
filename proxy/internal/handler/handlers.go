@@ -74,6 +74,12 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	// Detect SDK source and extract metadata
 	sdkResult := h.sdkDetector.DetectSDK(r.Header, &req)
 
+	// Auto-generate session ID for SDK requests without an explicit one
+	if sdkResult.AgentSessionID == "" && sdkResult.SdkSource != "claude-code" && sdkResult.Fingerprint != "" {
+		sdkResult.AgentSessionID = h.sessionTracker.ResolveAutoSession(sdkResult.Fingerprint)
+		log.Printf("🔗 Auto-session assigned: %s (fingerprint: %s)", sdkResult.AgentSessionID, sdkResult.Fingerprint)
+	}
+
 	// Use model router with subagent_type hint for Agent SDK support
 	decision, err := h.modelRouter.DetermineRouteWithHint(&req, sdkResult.SubagentType)
 	if err != nil {
